@@ -58,7 +58,7 @@ let preferences;try{preferences=loadPreferences(localStorage)}catch{preferences=
 const feature=id=>preferences.features[id];
 applyAppearance(preferences);
 const tutorial=createTutorial({icon,app:{
- snapshot(){const m=current(),out=m?previewResult(m.id):null;return {media:state.media.length,ids:state.media.map(x=>x.id),active:m?.id??null,kind:m?.kind||null,selected:state.selected.size,queue:state.queue.length,hasOutput:!!out,zoom:state.zoom,panX:state.panX,panY:state.panY,view:state.view,comparePos:state.comparePos,tab:state.tab,settingsKey:m?JSON.stringify(state.settings[m.id]||null):''};},
+ snapshot(){const m=current(),out=m?previewResult(m.id):null;return {media:state.media.length,ids:state.media.map(x=>x.id),active:m?.id??null,kind:m?.kind||null,selected:state.selected.size,queue:state.queue.length,hasOutput:!!out,zoom:state.zoom,panX:state.panX,panY:state.panY,view:state.view,comparePos:state.comparePos,tab:state.tab,settingsKey:m?JSON.stringify(settings(m)):''};},
  setMobile(panel){if(state.mobile!==panel){state.mobile=panel;render();}},
  importFiles:files=>importFiles(files),
  removeMedia(ids){if(activeTask||importBusy||singleTask){toast('Finish or cancel the current operation first.');return false;}for(const id of ids)removeMedia(state.media.find(x=>x.id===id),false);render();return true;},
@@ -66,7 +66,7 @@ const tutorial=createTutorial({icon,app:{
 }});
 const defaults={width:2000,height:1500,lock:true,noUpscale:true,format:'WebP',quality:82,compressionMode:'quality',targetSize:500,targetUnit:'KB',resize:true,aiScale:'off',restore:false,restoreMode:'photo',restoreCleanup:20,restoreDetail:55,restoreRadius:1,sharpen:false,metadata:false,preset:'web',resolution:'1920 × 1080',codec:'H.264',fps:'Original',audio:true,audioBitrate:'160 kbps',trimStart:0,trimEnd:42};
 const savedTheme=preferences.theme;
-const state={media:[],active:null,selected:new Set(),filter:'all',search:'',tab:'inspector',theme:savedTheme,compare:true,comparePos:50,view:'original',zoom:100,zoomFit:true,panX:0,panY:0,mobile:'edit',queue:[],settings:{},nextId:7,presetFilter:'all',customPresets:loadCustomPresets(),videoEdits:{}};
+const state={media:[],active:null,selected:new Set(),filter:'all',search:'',tab:'inspector',theme:savedTheme,compare:true,comparePos:50,view:'original',zoom:100,zoomFit:true,panX:0,panY:0,mobile:'edit',queue:[],settings:{},batchImagePreset:null,nextId:7,presetFilter:'all',customPresets:loadCustomPresets(),videoEdits:{}};
 let imageViewer=null;
 let toastTimer,dialogReturnFocus,presetDraft=null,queueMode='ready',activeTask=null,activeJobId=null,importTask=null,importBusy=false,singleTask=null,singleJob=null;
 const results=new Map();
@@ -105,7 +105,17 @@ function updateMemoryReadout(reading){
 const previewResult=id=>results.get('single-'+id)||results.get(id);
 const outputMemoryBudget=()=>Math.max(0,128*1024**2-[...results.values()].filter(r=>r.storage!=='disk').reduce((n,r)=>n+r.size,0)-batchDownloads.memoryBytes());
 const current=()=>state.media.find(x=>x.id===state.active)||state.media[0];
-function settings(item=current()){if(!item)return{...defaults};if(!state.settings[item.id])state.settings[item.id]={...defaults,width:Math.round(item.width/2),height:Math.round(item.height/2),format:item.kind==='video'?'MP4':'WebP',trimEnd:item.duration||42};return state.settings[item.id]}
+function settings(item=current()){
+ if(!item)return {...defaults};
+ const base={...defaults,width:Math.max(1,Math.round(item.width/2)),height:Math.max(1,Math.round(item.height/2)),trimEnd:item.duration||42};
+ if(item.kind==='video')base.format='MP4';
+ else if(state.batchImagePreset)Object.assign(base,imagePresetSettings(item,state.batchImagePreset));
+ return {...base,...state.settings[item.id]};
+}
+function editSettings(item,changes){
+ state.settings[item.id]={...state.settings[item.id],preset:'custom',...changes};
+ if(item.kind==='image')syncImageJob(item);
+}
 const effectiveSettings=m=>m?.kind==='image'?effectiveImageConfig(settings(m),preferences):{...settings(m)};
 const time=n=>`${Math.floor(n/60).toString().padStart(2,'0')}:${Math.floor(n%60).toString().padStart(2,'0')}`;
 const switcher=(name,label,value)=>`<button class="switch" role="switch" aria-label="${esc(label)}" aria-checked="${!!value}" data-switch="${name}"></button>`;
@@ -127,7 +137,7 @@ function render(){
  <nav class="mobile-tabs" aria-label="Workspace panels">${[['media','Media'],['edit','Preview'],['settings','Inspector']].map(([id,label])=>`<button class="${state.mobile===id?'active':''}" data-mobile="${id}">${label}</button>`).join('')}</nav>
  <main class="main" data-mobile="${state.mobile}">
  <nav class="rail" aria-label="Main navigation"><button class="rail-item active" data-action="media" aria-label="Media workspace">${icon('media')}<span>Media</span></button><button class="rail-item" data-action="presets">${icon('sliders')}<span>Presets</span></button><button class="rail-item" data-action="queue">${icon('layers')}<span>Queue</span></button><div class="rail-spacer"></div><button class="rail-item" data-action="settings">${icon('settings')}<span>Settings</span></button><button class="rail-item" data-action="about">${icon('help')}<span>Help</span></button></nav>
- <aside class="library" aria-label="Media library"><div class="library-heading"><h1>Media library</h1><span class="number">${state.media.length}</span><button class="icon-btn" data-action="import" aria-label="Add media">${icon('plus')}</button></div><label class="search">${icon('search')}<input type="search" placeholder="Find your media…" value="${esc(state.search)}" aria-label="Search media" id="media-search"></label><div class="filter-bar" role="group" aria-label="Filter media">${[['all','All files'],['image','Images'],['video','Videos']].map(([v,t])=>`<button class="filter ${state.filter===v?'active':''}" data-filter="${v}" aria-pressed="${state.filter===v}">${t}</button>`).join('')}</div><div class="library-subheading"><span id="selection-count">${state.selected.size} selected</span><button class="text-btn" data-action="select-all">Select all</button></div><div class="media-grid" id="media-grid"></div><div class="batch-actions"><button class="btn primary" data-action="enqueue" ${!state.selected.size||activeTask||singleTask||importBusy?'disabled':''}>${icon('layers')}Create batch (${state.selected.size})</button><button class="btn quiet" data-action="queue">View batch · ${state.queue.length}</button><small>Select files above. Each keeps its own output settings.</small></div><button class="library-foot" data-action="import">${icon('zip')}<span><strong>A whole ZIP? Drop it in.</strong>Images and videos, together.</span></button></aside>
+ <aside class="library" aria-label="Media library"><div class="library-heading"><h1>Media library</h1><span class="number">${state.media.length}</span><button class="icon-btn" data-action="import" aria-label="Add media">${icon('plus')}</button></div><label class="search">${icon('search')}<input type="search" placeholder="Find your media…" value="${esc(state.search)}" aria-label="Search media" id="media-search"></label><div class="filter-bar" role="group" aria-label="Filter media">${[['all','All files'],['image','Images'],['video','Videos']].map(([v,t])=>`<button class="filter ${state.filter===v?'active':''}" data-filter="${v}" aria-pressed="${state.filter===v}">${t}</button>`).join('')}</div><div class="library-subheading"><span id="selection-count">${state.selected.size} selected</span><button class="text-btn" data-action="select-all">Select all</button></div><div class="media-grid" id="media-grid"></div><div class="batch-actions"><button class="btn primary" data-action="enqueue" ${!state.selected.size||activeTask||singleTask||importBusy?'disabled':''}>${icon('layers')}Create batch (${state.selected.size})</button><button class="btn quiet" data-action="queue">View batch · ${state.queue.length}</button><small>Photos use the batch preset. Edit an individual photo in the Inspector.</small></div><button class="library-foot" data-action="import">${icon('zip')}<span><strong>A whole ZIP? Drop it in.</strong>Images and videos, together.</span></button></aside>
  <section class="workspace" aria-label="Media preview">${workspace(item,s)}</section>
  <aside class="inspector" aria-label="Media settings"><div class="inspector-tabs" role="tablist" aria-label="Inspector sections">${[['inspector','Inspector'],['presets','Presets'],['details','Details']].map(([id,title])=>`<button id="inspector-tab-${id}" role="tab" aria-controls="inspector-content" tabindex="${state.tab===id?0:-1}" aria-selected="${state.tab===id}" class="${state.tab===id?'active':''}" data-tab="${id}">${title}</button>`).join('')}</div><div class="inspector-content" id="inspector-content" role="tabpanel" aria-labelledby="inspector-tab-${state.tab}">${inspector(item,s)}</div><div class="inspector-footer"><div class="output-summary"><span>Output</span><strong id="output-summary">${outputText(item,s)}</strong></div><button class="btn primary" data-action="${item?.kind==='image'?'convert-one':'enqueue-current'}" ${!item||activeTask||singleTask||importBusy?'disabled':''}>${icon(item?.kind==='image'?'compress':'plus')}${item?.kind==='image'?(aiFactor(s)?'Upscale this image':s.restore?'Restore this image':'Convert this image'):'Add this video to batch'}</button><p class="footer-hint">For a batch, select files in Media</p></div></aside>
  </main><footer class="statusbar"><span class="status-local">${icon('lock')}Local workspace</span><span class="separator"></span><span class="sample-status">Local processing · no uploads</span><span class="spacer"></span><button data-action="queue">${icon('layers')}<span id="queue-count">Queue · ${state.queue.length}</span></button><span class="separator"></span><button data-action="about">${icon('help')}<span>Shortcuts</span><span class="key">?</span></button></footer></div>`;
@@ -144,7 +154,16 @@ function renderLibrary(){
  $('#media-grid').innerHTML=files.length?files.map(m=>`<article class="media-card ${state.active===m.id?'selected':''}"><input type="checkbox" class="media-check" data-check="${m.id}" ${state.selected.has(m.id)?'checked':''} aria-label="Select ${esc(m.name)}"><button class="media-open" data-media="${m.id}" aria-label="Preview ${esc(m.name)}" aria-current="${state.active===m.id}"><div class="thumb"><img src="${thumbnail(m)}" alt="" loading="lazy">${m.kind==='video'?`<span class="duration">▶ ${time(m.duration)}</span>`:''}${m.origin?`<span class="archive-origin" title="${esc(m.origin)}">${icon('zip')}</span>`:''}</div><span class="media-name">${esc(m.name)}</span><span class="media-meta">${m.kind==='video'?'Video':esc(m.format)} · ${m.size}</span></button></article>`).join(''):`<div class="empty">${icon('search')}<p>No matching media</p><p>Add media to begin, or change your filter.</p></div>`;
 }
 const aiFactor=s=>[2,4].includes(Number(s.aiScale))?Number(s.aiScale):0;
-const imageDimensions=(m,s)=>aiFactor(s)?{width:m.width*aiFactor(s),height:m.height*aiFactor(s)}:{width:s.width,height:s.height};
+function imageDimensions(m,s){
+ const factor=aiFactor(s);
+ if(factor)return {width:m.width*factor,height:m.height*factor};
+ if(!s.resize)return {width:m.width,height:m.height};
+ if(s.lock){
+  const scale=Math.min(s.width/m.width,s.height/m.height,s.noUpscale?1:Infinity);
+  return {width:Math.max(1,Math.round(m.width*scale)),height:Math.max(1,Math.round(m.height*scale))};
+ }
+ return s.noUpscale?{width:Math.min(s.width,m.width),height:Math.min(s.height,m.height)}:{width:s.width,height:s.height};
+}
 function upscaleControl(value,attr){return `<select class="input" ${attr}>${[['off','Standard resize'],...(feature('aiUpscale')? [['2','AI upscale · 2×'],['4','AI upscale · 4×']]:[])].map(([v,t])=>`<option value="${v}" ${String(value||'off')===v?'selected':''}>${t}</option>`).join('')}</select>`;}
 function outputText(item,s){if(!item)return '—';const d=imageDimensions(item,s);return item?.kind==='video'?`${s.format} · ${s.codec}`:`${d.width} × ${d.height}${aiFactor(s)?' · AI '+aiFactor(s)+'×':''} · ${s.format}${s.compressionMode==='target'?' · ≤ '+s.targetSize+' '+s.targetUnit:''}`}
 const placeholder='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100"><rect width="160" height="100" fill="#1a1a23"/><path d="m67 32 30 18-30 18Z" fill="#a787ff"/></svg>');
@@ -282,7 +301,8 @@ function inspector(m,s){
  if(state.tab==='details')return `<div class="settings-section"><h3 class="section-title">${icon('info')}File details</h3><dl class="detail-list"><dt>Type</dt><dd>${esc(m.format)} ${m.kind}</dd><dt>Dimensions</dt><dd>${m.width} × ${m.height}</dd><dt>File size</dt><dd>${m.size}</dd>${m.kind==='video'?`<dt>Duration</dt><dd>${time(m.duration)}</dd><dt>Frame rate</dt><dd>${m.fps?m.fps.toFixed(2)+' fps'+(m.vfr?' · variable':''):'Unknown'}</dd>`:'<dt>Color space</dt><dd>sRGB</dd>'}<dt>Source</dt><dd>${esc(m.origin||'Local file')}</dd></dl></div><div class="notice">${icon('info')}<span>Properties read from your file. Videos export the primary video track and, when enabled, the primary audio track.</span></div><button class="btn quiet" data-action="remove">${icon('trash')}Remove from library</button>`;
  const head=`<div class="inspector-file"><img src="${thumbnail(m)}" alt=""><div><strong>${esc(m.name)}</strong><small>${m.kind==='video'?'Video':'Image'} settings${state.selected.size>1?` · ${state.selected.size} files selected`:''}</small></div></div>`;
  if(m.kind==='video')return head+section('resize','Video settings',`<label class="setting-label">Resolution</label>${select('resolution',['Original','3840 × 2160','1920 × 1080','1280 × 720'],s.resolution,'Video resolution')}<label class="setting-label">Video codec</label>${select('codec',['H.264','VP9','VP8'],s.codec,'Video codec')}<label class="setting-label">Quality</label>${quality(s)}<label class="setting-label">Frame rate</label>${select('fps',['Original','60 fps','30 fps','24 fps'],s.fps,'Video frame rate')}`)+section('audio','Audio',`<div class="switch-row"><span>Keep source audio</span>${switcher('audio','Keep source audio',s.audio)}</div><label class="setting-label">Audio bitrate</label>${select('audioBitrate',['256 kbps','192 kbps','160 kbps','128 kbps'],s.audioBitrate,'Audio bitrate')}`)+section('file','Output',`<label class="setting-label">Container</label>${select('format',['MP4','WebM','MOV'],s.format,'Video output container')}`)+`<div class="notice">${icon('info')}<span>Codec support is checked before export. Resolution keeps the source proportions, including portrait videos. HDR conversion is not supported yet.</span></div>`;
- return head+restorationControls(m,s)+section('resize','Resize & upscale',`<label class="setting-label" for="image-scaling">Scaling method</label>${upscaleControl(s.aiScale,'id="image-scaling" data-setting="aiScale"')}${aiFactor(s)?`<div class="upscale-summary"><strong>${m.width*aiFactor(s)} × ${m.height*aiFactor(s)} px</strong><span>${aiFactor(s)}× the original width and height</span></div><p class="subtle">Runs locally with an enhanced model that loads on first use. Large images can take several minutes. AI may improve edges but can alter fine patterns and text; compare before downloading.</p>${m.width*m.height*aiFactor(s)**2>20e6?'<p class="upscale-limit" role="alert">This exceeds the 20 megapixel output limit. Choose 2× or import a smaller source.</p>':''}`:`<div class="dimensions"><label class="input-wrap"><span>W</span><input class="input" type="number" min="1" max="30000" value="${s.width}" data-setting="width" aria-label="Output width"></label><button class="icon-btn ${s.lock?'active':''}" data-switch="lock" aria-pressed="${s.lock}" aria-label="Lock aspect ratio" title="Lock aspect ratio">${icon('link')}</button><label class="input-wrap"><span>H</span><input class="input" type="number" min="1" max="30000" value="${s.height}" data-setting="height" aria-label="Output height"></label></div><div class="switch-row"><span>Don't enlarge smaller images</span>${switcher('noUpscale','Do not enlarge smaller images',s.noUpscale)}</div>`}`)+section('file','Format',`${select('format',['WebP','JPEG','PNG'],s.format,'Image output format')}`)+section('compress','Compression',compressionControls(s))+(feature('finishing')?section('sparkle','Finishing touches',`<div class="switch-row"><span>Sharpen after resize</span>${switcher('sharpen','Sharpen after resize',s.sharpen)}</div><div class="switch-row"><span>Keep image metadata</span>${switcher('metadata','Keep image metadata',s.metadata)}</div>`)+`<div class="notice">${icon('info')}<span>Sharpening adds gentle detail after resizing. Metadata keeps supported EXIF and XMP tags, including GPS when present. PNG text is kept in PNG exports. Outputs use sRGB; old thumbnails and camera MakerNotes are omitted.</span></div>`:'')+`${state.selected.size>1?'<button class="btn quiet" data-action="apply-selection">Apply settings to selected images</button>':''}`;
+ const reset=state.settings[m.id]?'<button class="text-btn" data-action="reset-settings">Use batch defaults</button>':'';
+ return head+reset+restorationControls(m,s)+section('resize','Resize & upscale',`<label class="setting-label" for="image-scaling">Scaling method</label>${upscaleControl(s.aiScale,'id="image-scaling" data-setting="aiScale"')}${aiFactor(s)?`<div class="upscale-summary"><strong>${m.width*aiFactor(s)} × ${m.height*aiFactor(s)} px</strong><span>${aiFactor(s)}× the original width and height</span></div><p class="subtle">Runs locally with an enhanced model that loads on first use. Large images can take several minutes. AI may improve edges but can alter fine patterns and text; compare before downloading.</p>${m.width*m.height*aiFactor(s)**2>20e6?'<p class="upscale-limit" role="alert">This exceeds the 20 megapixel output limit. Choose 2× or import a smaller source.</p>':''}`:`<div class="dimensions"><label class="input-wrap"><span>W</span><input class="input" type="number" min="1" max="30000" value="${s.width}" data-setting="width" aria-label="Output width"></label><button class="icon-btn ${s.lock?'active':''}" data-switch="lock" aria-pressed="${s.lock}" aria-label="Lock aspect ratio" title="Lock aspect ratio">${icon('link')}</button><label class="input-wrap"><span>H</span><input class="input" type="number" min="1" max="30000" value="${s.height}" data-setting="height" aria-label="Output height"></label></div><div class="switch-row"><span>Don't enlarge smaller images</span>${switcher('noUpscale','Do not enlarge smaller images',s.noUpscale)}</div>`}`)+section('file','Format',`${select('format',['WebP','JPEG','PNG'],s.format,'Image output format')}`)+section('compress','Compression',compressionControls(s))+(feature('finishing')?section('sparkle','Finishing touches',`<div class="switch-row"><span>Sharpen after resize</span>${switcher('sharpen','Sharpen after resize',s.sharpen)}</div><div class="switch-row"><span>Keep image metadata</span>${switcher('metadata','Keep image metadata',s.metadata)}</div>`)+`<div class="notice">${icon('info')}<span>Sharpening adds gentle detail after resizing. Metadata keeps supported EXIF and XMP tags, including GPS when present. PNG text is kept in PNG exports. Outputs use sRGB; old thumbnails and camera MakerNotes are omitted.</span></div>`:'')+`${state.selected.size>1&&state.settings[m.id]?'<button class="btn quiet" data-action="apply-selection">Apply these edits to selected images</button>':''}`;
 }
 function restorationControls(m,s){
  if(!feature('restoration'))return '';
@@ -323,9 +343,10 @@ function presetSummary(p){
 }
 function presetCatalog(){return [...state.customPresets.map(p=>({...p,custom:true,summary:presetSummary(p)})),...imagePresets.filter(p=>feature('restoration')||!p[0].startsWith('restore')).map(p=>({id:p[0],name:p[1],summary:p[2],kind:'image'})),...videoPresets.map(p=>({id:p[0],name:p[1],summary:p[2],kind:'video'}))]}
 function presets(m,s){
+ const activePreset=m.kind==='image'?state.batchImagePreset:s.preset;
  const all=presetCatalog(),items=all.filter(p=>state.presetFilter==='all'||p.kind===state.presetFilter);
  const mismatch=state.presetFilter!=='all'&&state.presetFilter!==m.kind;
- return `<div class="settings-section preset-section"><div class="preset-heading"><h3 class="section-title">${icon('sliders')}Presets</h3><button class="btn quiet new-preset" data-action="new-preset">${icon('plus')}New preset</button></div><div class="preset-filters" role="tablist" aria-label="Preset media type">${[['all','All'],['image','Photos'],['video','Videos']].map(([id,label])=>`<button id="preset-filter-${id}" role="tab" aria-selected="${state.presetFilter===id}" aria-controls="preset-list" tabindex="${state.presetFilter===id?'0':'-1'}" data-preset-filter="${id}">${label}<span>${all.filter(p=>id==='all'||p.kind===id).length}</span></button>`).join('')}</div><p class="preset-context">${mismatch?'Select a '+(state.presetFilter==='video'?'video':'photo')+' in Media to apply these presets.':'Apply to '+esc(m.name)}</p><div id="preset-list" role="tabpanel" aria-labelledby="preset-filter-${state.presetFilter}">${items.map(p=>`<button class="preset-card ${p.kind===m.kind&&s.preset===p.id?'active':''}" data-preset="${esc(p.id)}" ${p.kind!==m.kind?'disabled':''} title="${p.kind===m.kind?'Apply '+esc(p.name):'Select a '+(p.kind==='video'?'video':'photo')+' to apply'}"><span class="preset-icon">${icon(p.kind===m.kind&&s.preset===p.id?'check':p.kind==='video'?'video':'media')}</span><span class="preset-kind">${p.kind==='video'?'Video':'Photo'}${p.custom?' · Custom':''}</span><strong>${esc(p.name)}</strong><small>${esc(p.summary)}</small></button>`).join('')}</div></div><p class="subtle preset-storage-note">Custom presets are saved in this browser. Disabled image tools are skipped for new exports.</p>`;
+ return `<div class="settings-section preset-section"><div class="preset-heading"><h3 class="section-title">${icon('sliders')}Presets</h3><button class="btn quiet new-preset" data-action="new-preset">${icon('plus')}New preset</button></div><div class="preset-filters" role="tablist" aria-label="Preset media type">${[['all','All'],['image','Photos'],['video','Videos']].map(([id,label])=>`<button id="preset-filter-${id}" role="tab" aria-selected="${state.presetFilter===id}" aria-controls="preset-list" tabindex="${state.presetFilter===id?'0':'-1'}" data-preset-filter="${id}">${label}<span>${all.filter(p=>id==='all'||p.kind===id).length}</span></button>`).join('')}</div><p class="preset-context">${mismatch?'Select a '+(state.presetFilter==='video'?'video':'photo')+' in Media to apply these presets.':m.kind==='image'?'Set the batch preset for current and future photos. Individual edits are kept.':'Apply to '+esc(m.name)}</p><div id="preset-list" role="tabpanel" aria-labelledby="preset-filter-${state.presetFilter}">${items.map(p=>`<button class="preset-card ${p.kind===m.kind&&activePreset===p.id?'active':''}" data-preset="${esc(p.id)}" ${p.kind!==m.kind?'disabled':''} title="${p.kind===m.kind?'Apply '+esc(p.name):'Select a '+(p.kind==='video'?'video':'photo')+' to apply'}"><span class="preset-icon">${icon(p.kind===m.kind&&activePreset===p.id?'check':p.kind==='video'?'video':'media')}</span><span class="preset-kind">${p.kind==='video'?'Video':'Photo'}${p.custom?' · Custom':''}</span><strong>${esc(p.name)}</strong><small>${esc(p.summary)}</small></button>`).join('')}</div></div><p class="subtle preset-storage-note">Custom presets are saved in this browser. Disabled image tools are skipped for new exports.</p>`;
 }
 function setPresetFilter(filter,focus=false){if(!['all','image','video'].includes(filter))return;state.presetFilter=filter;render();if(focus)$('#preset-filter-'+filter)?.focus()}
 function newPreset(){
@@ -369,13 +390,13 @@ function bind(){
  else if(b.dataset.tab){state.tab=b.dataset.tab;render()}
  else if(b.dataset.mobile){state.mobile=b.dataset.mobile;render()}
  else if(b.dataset.view){state.view=b.dataset.view;state.compare=false;render()}
- else if(b.dataset.switch){const key=b.dataset.switch;settings()[key]=!settings()[key];settings().preset='custom';render()}
+ else if(b.dataset.switch){const key=b.dataset.switch;editSettings(current(),{[key]:!settings()[key]});render()}
  else if(b.dataset.preset)applyPreset(b.dataset.preset);
  else if(b.dataset.stage){state.tab='inspector';state.mobile='settings';render();const el=$('#section-'+b.dataset.stage)||$('#section-file');el?.scrollIntoView({block:'nearest',behavior:preferences.reducedMotion||matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});if(!preferences.reducedMotion&&!matchMedia('(prefers-reduced-motion: reduce)').matches)el?.animate([{background:'var(--tint)'},{background:'transparent'}],{duration:700})}
  };
  $('#app').onkeydown=e=>{const tab=e.target.closest('[data-preset-filter],[data-tab]');if(!tab||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const isPreset=!!tab.dataset.presetFilter,filters=isPreset?['all','image','video']:['inspector','presets','details'],i=filters.indexOf(isPreset?tab.dataset.presetFilter:tab.dataset.tab),next=e.key==='Home'?filters[0]:e.key==='End'?filters.at(-1):filters[(i+(e.key==='ArrowRight'?1:2))%3];if(isPreset)setPresetFilter(next,true);else{state.tab=next;render();$('#inspector-tab-'+next).focus()}};
  $('#app').onchange=e=>{if(e.target.dataset.check){const id=Number(e.target.dataset.check);e.target.checked?state.selected.add(id):state.selected.delete(id);render()}else if(e.target.dataset.setting)changeSetting(e.target)};
- $('#app').oninput=e=>{const t=e.target;if(t.id==='media-search'){state.search=t.value;renderLibrary()}else if(t.dataset.setting==='targetSize'){settings().targetSize=Number(t.value);settings().preset='custom';}else if(['restoreCleanup','restoreDetail'].includes(t.dataset.setting)){settings()[t.dataset.setting]=Number(t.value);settings().preset='custom';const value=$('[data-restore-value="'+t.dataset.setting+'"]');if(value)value.textContent=t.value+'%';}else if(t.dataset.setting==='quality'){settings().quality=Number(t.value);t.parentElement.querySelector('.range-value').innerHTML=t.value+'<span style="color:var(--faint)"> %</span>';if($('#quality-description'))$('#quality-description').textContent=qualityName(Number(t.value))}};
+ $('#app').oninput=e=>{const t=e.target;if(t.id==='media-search'){state.search=t.value;renderLibrary()}else if(['restoreCleanup','restoreDetail'].includes(t.dataset.setting)){const value=$('[data-restore-value="'+t.dataset.setting+'"]');if(value)value.textContent=t.value+'%';}else if(t.dataset.setting==='quality'){t.parentElement.querySelector('.range-value').innerHTML=t.value+'<span style="color:var(--faint)"> %</span>';if($('#quality-description'))$('#quality-description').textContent=qualityName(Number(t.value))}};
  const film=$('.filmstrip');if(film){
   const m=current(),edit=videoEdit(m);
   const setAt=value=>{edit.cursor=roundTime(Math.max(0,Math.min(m.duration,value)));film.querySelector('.playhead').style.left=edit.cursor/m.duration*100+'%';film.setAttribute('aria-valuenow',edit.cursor);$('#playhead-time').textContent=cutTime(edit.cursor);if($('#media-player')&&state.view==='original')$('#media-player').currentTime=edit.cursor};
@@ -384,28 +405,54 @@ function bind(){
  }
 
 }
-function changeSetting(t){const s=settings(),key=t.dataset.setting;let val=t.type==='number'||t.type==='range'||key==='restoreRadius'?Number(t.value):t.value;if(typeof val==='number'&&!Number.isFinite(val))return;s[key]=val;s.preset='custom';const m=current();if(key==='width'||key==='height'){s[key]=Math.max(1,Math.min(30000,Math.round(val)));if(s.lock){if(key==='width')s.height=Math.max(1,Math.round(s.width*m.height/m.width));else s.width=Math.max(1,Math.round(s.height*m.width/m.height))}}if(key==='trimStart')s.trimStart=Math.max(0,Math.min(s.trimEnd-1,val));if(key==='trimEnd')s.trimEnd=Math.min(m.duration,Math.max(s.trimStart+1,val));if(m.kind==='video'){if(key==='format')s.codec=val==='WebM'?'VP9':'H.264';if(key==='codec')s.format=val==='H.264'?'MP4':'WebM'}requestAnimationFrame(render)}
-function applyPreset(id){
- const m=current(),s=settings(),custom=state.customPresets.find(p=>p.id===id);
- if(custom){
-  if(custom.kind!==m.kind){toast('Select a '+(custom.kind==='video'?'video':'photo')+' to use this preset.');return}
-  const c={...custom.config};
-  if(m.kind==='image'&&c.resize&&!aiFactor(c)){
-   if(c.lock){const scale=Math.min(c.width/m.width,c.height/m.height,c.noUpscale?1:Infinity);c.width=Math.max(1,Math.round(m.width*scale));c.height=Math.max(1,Math.round(m.height*scale))}
-   else if(c.noUpscale){c.width=Math.min(c.width,m.width);c.height=Math.min(c.height,m.height)}
+function changeSetting(t){
+ const m=current(),s=settings(m),key=t.dataset.setting;
+ const val=t.type==='number'||t.type==='range'||key==='restoreRadius'?Number(t.value):t.value;
+ if(typeof val==='number'&&!Number.isFinite(val))return;
+ const changes={[key]:val};
+ if(key==='width'||key==='height'){
+  changes[key]=Math.max(1,Math.min(30000,Math.round(val)));
+  if(s.lock){
+   if(key==='width')changes.height=Math.max(1,Math.round(changes.width*m.height/m.width));
+   else changes.width=Math.max(1,Math.round(changes.height*m.width/m.height));
   }
-  if(m.kind==='image'&&!c.resize){c.width=m.width;c.height=m.height}
-  Object.assign(s,c,{preset:id});render();toast(custom.name+' applied to '+m.name);return;
  }
- const p=(m.kind==='video'?videoPresets:imagePresets).find(p=>p[0]===id);if(!p)return;
- if(m.kind==='video'){Object.assign(s,{resolution:p[3],quality:p[4],format:p[5],codec:p[6],resize:true,preset:id})}
- else{const w=p[3]?Math.min(m.width,p[3]):m.width;Object.assign(s,{restore:id.startsWith('restore'),restoreMode:id==='restorelogo'?'graphics':'photo',restoreCleanup:id==='restorelogo'?20:30,restoreDetail:id==='restorelogo'?65:40,restoreRadius:id==='restorelogo'?1:.6,sharpen:id.startsWith('restore')?false:s.sharpen,width:w,height:Math.round(m.height*w/m.width),quality:p[4],format:p[5],resize:true,lock:true,noUpscale:true,aiScale:'off',compressionMode:'quality',preset:id})}
- render();toast(p[1]+' applied to '+m.name);
+ if(key==='trimStart')changes.trimStart=Math.max(0,Math.min(s.trimEnd-1,val));
+ if(key==='trimEnd')changes.trimEnd=Math.min(m.duration,Math.max(s.trimStart+1,val));
+ if(m.kind==='video'){
+  if(key==='format')changes.codec=val==='WebM'?'VP9':'H.264';
+  if(key==='codec')changes.format=val==='H.264'?'MP4':'WebM';
+ }
+ editSettings(m,changes);requestAnimationFrame(render);
+}
+function imagePresetSettings(m,id){
+ const custom=state.customPresets.find(p=>p.id===id);
+ if(custom){
+  const c={...custom.config,preset:id};
+  if(!c.resize)return {...c,width:m.width,height:m.height};
+  if(!aiFactor(c))Object.assign(c,imageDimensions(m,c));
+  return c;
+ }
+ const p=imagePresets.find(p=>p[0]===id),w=p[3]?Math.min(m.width,p[3]):m.width;
+ return {restore:id.startsWith('restore'),restoreMode:id==='restorelogo'?'graphics':'photo',restoreCleanup:id==='restorelogo'?20:30,restoreDetail:id==='restorelogo'?65:40,restoreRadius:id==='restorelogo'?1:.6,width:w,height:Math.max(1,Math.round(m.height*w/m.width)),quality:p[4],format:p[5],resize:true,lock:true,noUpscale:true,aiScale:'off',compressionMode:'quality',preset:id};
+}
+function applyPreset(id){
+ const m=current(),preset=presetCatalog().find(p=>p.id===id&&p.kind===m.kind);
+ if(!preset)return;
+ if(m.kind==='image'){
+  state.batchImagePreset=id;
+  syncImageJobs();
+  render();toast(preset.name+' set as the batch photo preset.');
+ }else{
+  const p=videoPresets.find(p=>p[0]===id);
+  const config=preset.config||{resolution:p[3],quality:p[4],format:p[5],codec:p[6],resize:true};
+  editSettings(m,{...config,preset:id});render();toast(preset.name+' applied to '+m.name);
+ }
 }
 function action(name){const m=current();switch(name){
  case'install-app':void appInstaller.install();break;
  case'import':openImport();break;
- case'restore-original':if(m?.kind==='image'){Object.assign(settings(m),{width:m.width,height:m.height,resize:true,lock:true,noUpscale:true,aiScale:'off',format:'PNG',compressionMode:'quality',sharpen:false,preset:'custom'});render();toast('Original dimensions and lossless PNG selected.');}break;
+ case'restore-original':if(m?.kind==='image'){editSettings(m,{width:m.width,height:m.height,resize:true,lock:true,noUpscale:true,aiScale:'off',format:'PNG',compressionMode:'quality',sharpen:false,preset:'custom'});render();toast('Original dimensions and lossless PNG selected.');}break;
  case'about':openAbout();break;
  case'settings':openSettings();break;
  case'theme':openSettings('appearance');break;
@@ -430,8 +477,14 @@ function action(name){const m=current();switch(name){
  case'fullscreen':if(document.fullscreenElement)document.exitFullscreen?.();else $('#preview-stage')?.requestFullscreen?.().catch(()=>toast('Full-screen preview is unavailable here.'));break;
  case'edit-video':openVideoEditor();break;
  case'video-info':$('#media-player')?.play().catch(()=>toast('This browser cannot preview this video.'));break;
- case'reset-settings':if(!m)return;delete state.settings[m.id];render();toast('Settings reset for '+m.name);break;
- case'apply-selection':{const s={...settings()};let n=0;for(const x of state.media)if(state.selected.has(x.id)&&x.kind===m.kind){state.settings[x.id]={...s};n++}toast(`Settings applied to ${n} ${m.kind}${n===1?'':'s'}.`);break}
+ case'reset-settings':if(!m)return;delete state.settings[m.id];if(m.kind==='image')syncImageJob(m);render();toast('Settings reset for '+m.name);break;
+ case'apply-selection':{
+  const edits=state.settings[m.id];if(!edits)break;let n=0;
+  for(const item of state.media)if(state.selected.has(item.id)&&item.kind==='image'){
+   editSettings(item,edits);n++;
+  }
+  render();toast(`Settings applied to ${n} selected images.`);break;
+ }
  case'remove':removeMedia(m);break;
  }}
 function toast(message){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').classList.add('visible');toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),3800)}
@@ -535,7 +588,7 @@ async function convertOne(){
   q.status='complete';q.progress=1;
   if(state.active===q.id){state.view='original';state.compare=true;}
  }catch(error){q.status=error.message==='Canceled.'?'canceled':'error';q.error=error.message;}
- finally{singleTask=null;render();}
+ finally{singleTask=null;syncImageJob(m);render();}
 }
 async function runQueue(){
  if(activeTask||importBusy||singleTask)return;
@@ -555,10 +608,10 @@ async function runQueue(){
    const extension={MP4:'mp4',MOV:'mov',WebM:'webm',WebP:'webp',JPEG:'jpg',PNG:'png'}[q.config.format];
    results.set(q.id,{...out,url:URL.createObjectURL(out.blob),name:uniqueOutputNames([{name:q.name.replace(/\.[^.]+$/,'')+'-remix.'+extension}])[0].name,config:{...q.config},edit:q.edit});q.status='complete';q.progress=1;q.bytes=out.size;
   }catch(error){q.status=q.cancelRequested?'canceled':'error';q.error=error.message;}
-  finally{activeTask=null;activeJobId=null;q.pauseAt=null;}
+  finally{activeTask=null;activeJobId=null;q.pauseAt=null;if(q.kind==='image')syncImageJob(q,q);}
   if(queueMode==='stopped')break;
  }
- queueMode='ready';render();toast(state.queue.some(q=>q.status==='queued')?'Processing stopped. Remaining files are ready when you are.':'Queue finished. Download ready outputs from the bottom bar, or open the batch to choose a file and review errors.');
+ queueMode='ready';render();if($('#dialog[open] .queue-row'))openQueue();toast(state.queue.some(q=>q.status==='queued')?'Remaining files are ready to process.':'Queue finished. Download ready outputs from the bottom bar, or open the batch to choose a file and review errors.');
 }
 function toggleProcessing(){
  if(!state.queue.length||importBusy||singleTask)return;
@@ -568,6 +621,24 @@ function toggleProcessing(){
 }
 function cancelProcessing(){if(!activeTask)return;const q=activeJob();q.cancelRequested=true;queueMode='stopped';activeTask.cancel();}
 function releaseResult(id){batchDownloads.invalidate(id);const out=results.get(id);if(out){URL.revokeObjectURL(out.url);removeTemp(out.path);results.delete(id);}}
+// Workers own their config snapshot until they settle. Recheck at completion
+// so a preset or Inspector edit made during encoding cannot publish stale bytes.
+function syncImageJobs(){
+ const queued=new Map(state.queue.map(q=>[q.id,q]));
+ for(const m of state.media)if(m.kind==='image')syncImageJob(m,queued.get(m.id)||null);
+}
+function syncImageJob(m,q=state.queue.find(job=>job.id===m.id)){
+ const config=effectiveSettings(m);
+ const changed=old=>Object.keys(config).some(key=>key!=='preset'&&config[key]!==old[key]);
+ const singleKey='single-'+m.id,single=results.get(singleKey);
+ if(single&&changed(single.config))releaseResult(singleKey);
+ if(singleJob?.id===m.id&&singleJob.status!=='running'&&changed(singleJob.config))singleJob=null;
+ if(q&&q.status!=='running'&&changed(q.config)){
+  releaseResult(q.id);
+  Object.assign(q,{config,status:'queued',progress:0,bytes:0,error:null,cancelRequested:false});
+ }
+ if(state.active===m.id&&!previewResult(m.id))state.view='original';
+}
 function clearRenderQueue(shouldRender=true){
  if(activeTask){toast('Cancel the current job before clearing the queue.');return;}
  for(const q of state.queue)releaseResult(q.id);state.queue=[];queueMode='ready';if(shouldRender)render();
@@ -579,7 +650,7 @@ function enqueue(selected=state.media.filter(m=>state.selected.has(m.id))){
  let count=0;
  for(const m of selected){const existing=state.queue.find(q=>q.id===m.id);if(existing?.status==='running')continue;
   const q={...m,config:effectiveSettings(m),edit:videoEditSnapshot(m),status:'queued',progress:0,bytes:0,error:null,cancelRequested:false};
-  if(existing)Object.assign(existing,q);else state.queue.push(q);count++;
+  if(existing){releaseResult(q.id);Object.assign(existing,q);}else state.queue.push(q);count++;
  }
  render();openQueue();toast(`${count} files added or updated in the batch.`);
 }
@@ -590,7 +661,7 @@ function openQueue(){
  openDialog('Batch queue',state.queue.length?state.queue.map(q=>`<div class="queue-row"><img src="${thumbnail(q)}" alt=""><div class="queue-info"><strong>${esc(q.name)}</strong><small>${esc(outputText(q,q.config))}${q.edit?' · '+cutTime(q.edit.duration):''}</small><p class="queue-message ${q.status==='error'?'error':''}" data-queue-status="${q.id}">${esc(jobLabel(q))}</p>${results.get(q.id)?.metadata?`<small class="queue-finishing">${esc(finishingResult(results.get(q.id)))}</small>`:''}${results.get(q.id)?.targetBytes?`<small class="${results.get(q.id).targetMet?'target-met':'target-missed'}">${esc(targetResultText(results.get(q.id)))}</small>`:''}</div>${results.has(q.id)?`<button class="btn quiet queue-download" data-download="${q.id}" aria-label="Download ${esc(results.get(q.id).name)}">${icon('download')}Download output</button>`:''}<button class="icon-btn" data-remove-queue="${q.id}" aria-label="Remove ${esc(q.name)} from queue" ${activeTask?'disabled':''}>${icon('close')}</button></div>`).join('')+'<p class="subtle">Download outputs before clearing the queue or closing the page.</p>':'<div class="empty"><p>Select media and add it to the queue.</p></div>',`<button class="btn primary" data-batch-download ${readyBatchOutputs().length?'':'disabled'}>Download all (${readyBatchOutputs().length})</button><button class="btn quiet" data-dialog="queue-clear" ${activeTask?'disabled':''}>Clear queue</button>${activeTask?'<button class="btn quiet" data-dialog="cancel-process">Cancel job</button>':''}<button class="btn primary" data-dialog="process-demo" ${!state.queue.length||importBusy||singleTask?'disabled':''}>${icon(ic)}${label}</button>`);
 }
 function removeMedia(m,shouldRender=true){if(!m)return;if(activeTask||importBusy||singleTask){toast('Finish or cancel the current operation first.');return;}releaseResult(m.id);releaseResult('single-'+m.id);if(singleJob?.id===m.id)singleJob=null;URL.revokeObjectURL(m.url);if(m.thumbnail)URL.revokeObjectURL(m.thumbnail);removeTemp(m.path);state.media=state.media.filter(x=>x.id!==m.id);state.queue=state.queue.filter(q=>q.id!==m.id);delete state.settings[m.id];delete state.videoEdits[m.id];state.selected.delete(m.id);state.active=state.media[0]?.id||null;if(shouldRender)render();}
-function resetWorkspace(){if(activeTask||importBusy||singleTask){toast('Finish or cancel the current operation first.');return;}for(const m of [...state.media])removeMedia(m);state.settings={};state.videoEdits={};state.queue=[];state.selected.clear();state.active=null;render();$('#dialog').close();}
+function resetWorkspace(){if(activeTask||importBusy||singleTask){toast('Finish or cancel the current operation first.');return;}for(const m of [...state.media])removeMedia(m);state.settings={};state.batchImagePreset=null;state.videoEdits={};state.queue=[];state.selected.clear();state.active=null;render();$('#dialog').close();}
 function updatePreferences(next){
  const previous=preferences;
  preferences=normalizePreferences(next);state.theme=preferences.theme;
@@ -600,7 +671,7 @@ function updatePreferences(next){
  syncMemoryMonitor();
  let saved=false;try{saved=savePreferences(preferences,localStorage)}catch{}
  // Changing appearance must not restart video playback or replace the viewer.
- if(JSON.stringify(previous.features)!==JSON.stringify(preferences.features))render();
+ if(JSON.stringify(previous.features)!==JSON.stringify(preferences.features)){syncImageJobs();render();}
  return saved;
 }
 function setTheme(theme){return updatePreferences({...preferences,theme});}
